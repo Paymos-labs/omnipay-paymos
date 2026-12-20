@@ -1,0 +1,109 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnipay\Paymos\Message;
+
+use Omnipay\Paymos\Support\Catalog;
+
+/**
+ * Response for GET /v1/invoices/{invoiceId} mapping all 9 canonical wire InvoiceStatus values:
+ * - isSuccessful() === true ONLY on 'paid' or 'paid_over'
+ * - isPending()    === true on 'awaiting_client', 'awaiting_payment', 'confirming', 'underpaid_waiting'
+ * - isCancelled()  === true on 'cancelled' or 'expired'
+ * - isUnderpaid()  === true on 'underpaid'
+ */
+final class FetchTransactionResponse extends AbstractPaymosResponse
+{
+    public function getInvoiceStatus(): ?string
+    {
+        if ($this->problem !== null) {
+            return null;
+        }
+        $status = $this->data['status'] ?? null;
+
+        return is_string($status) && Catalog::isInvoiceStatus($status) ? $status : null;
+    }
+
+    public function isSuccessful(): bool
+    {
+        if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+
+        return in_array($this->getInvoiceStatus(), Catalog::SETTLED_INVOICE_STATUSES, true);
+    }
+
+    public function isPending(): bool
+    {
+        if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+
+        return in_array($this->getInvoiceStatus(), Catalog::OPEN_INVOICE_STATUSES, true);
+    }
+
+    public function isCancelled(): bool
+    {
+        if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+
+        return in_array($this->getInvoiceStatus(), ['cancelled', 'expired'], true);
+    }
+
+    public function isUnderpaid(): bool
+    {
+        if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+
+        return $this->getInvoiceStatus() === 'underpaid';
+    }
+
+    public function isExpired(): bool
+    {
+        if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+
+        return $this->getInvoiceStatus() === 'expired';
+    }
+
+    public function isTerminal(): bool
+    {
+        if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+
+        return Catalog::isTerminalInvoiceStatus($this->getInvoiceStatus());
+    }
+
+    public function getTransactionReference(): ?string
+    {
+        return isset($this->data['invoice_id']) && is_string($this->data['invoice_id'])
+            ? $this->data['invoice_id']
+            : null;
+    }
+
+    public function getTransactionId(): ?string
+    {
+        if (
+            isset($this->data['order'])
+            && is_array($this->data['order'])
+            && isset($this->data['order']['external_id'])
+            && is_string($this->data['order']['external_id'])
+        ) {
+            return $this->data['order']['external_id'];
+        }
+
+        return null;
+    }
+
+    public function getPaymentUrl(): ?string
+    {
+        $raw = $this->data['payment_url'] ?? null;
+
+        return is_string($raw) && Catalog::isValidHostedCheckoutUrl($raw) ? $raw : null;
+    }
+}
