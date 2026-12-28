@@ -208,7 +208,9 @@ final class GatewayAndMessagesTest extends TestCase
         foreach ($cases as [$status]) {
             $responses[] = new Response(200, ['Content-Type' => 'application/json'], json_encode([
                 'invoice_id'  => 'inv_status_' . $status,
+                'project_id'  => 'prj_1',
                 'status'      => $status,
+                'is_test'     => true,
                 'payment_url' => 'https://pay.paymos.io/i/inv_status_' . $status,
                 'order'       => ['external_id' => 'ext_' . $status],
             ], JSON_THROW_ON_ERROR));
@@ -324,10 +326,10 @@ final class GatewayAndMessagesTest extends TestCase
 
         foreach ($expected as $eventType => $expectedStatus) {
             $data = str_starts_with($eventType, 'invoice.')
-                ? ['invoice_id' => 'inv_ev_1']
+                ? ['invoice_id' => 'inv_ev_1', 'project_id' => 'prj_1', 'is_test' => true]
                 : (str_starts_with($eventType, 'withdrawal.')
-                    ? ['withdrawal_id' => 'wdr_ev_1', 'type' => 'refund']
-                    : ['id' => 'pcd_ev_1']);
+                    ? ['withdrawal_id' => 'wdr_ev_1', 'project_id' => 'prj_1', 'type' => 'refund', 'is_test' => true]
+                    : ['id' => 'pcd_ev_1', 'project_id' => 'prj_1', 'is_test' => true]);
 
             $rawBody = json_encode([
                 'event_id'    => 'evt_' . str_replace('.', '_', $eventType),
@@ -353,6 +355,7 @@ final class GatewayAndMessagesTest extends TestCase
             self::assertInstanceOf(NotificationInterface::class, $notif);
             self::assertSame($expectedStatus, $notif->getTransactionStatus(), "Status mismatch for {$eventType}");
             self::assertTrue($notif->isKnownEventType());
+            self::assertTrue($notif->isTest());
             if ($eventType === 'invoice.paid_late') {
                 self::assertTrue($notif->isPaidLate());
                 self::assertFalse($notif->isSuccessful());
@@ -521,7 +524,7 @@ final class GatewayAndMessagesTest extends TestCase
             'event_type'  => 'invoice.paid',
             'version'     => 1,
             'occurred_at' => self::TIMESTAMP,
-            'data'        => ['invoice_id' => 'inv_stream_1'],
+            'data'        => ['invoice_id' => 'inv_stream_1', 'project_id' => 'prj_1', 'is_test' => true],
         ], JSON_THROW_ON_ERROR);
         $validSig = WebhookVerifier::buildSignatureHeader(self::WEBHOOK_SECRET, self::TIMESTAMP, $validPayload);
 
@@ -783,7 +786,7 @@ final class GatewayAndMessagesTest extends TestCase
                 'event_type'  => $eventType,
                 'version'     => 1,
                 'occurred_at' => self::TIMESTAMP,
-                'data'        => $data,
+                'data'        => array_merge(['project_id' => 'prj_1', 'is_test' => true], $data),
             ], JSON_THROW_ON_ERROR);
             $sig = WebhookVerifier::buildSignatureHeader(self::WEBHOOK_SECRET, self::TIMESTAMP, $body);
 
@@ -960,5 +963,226 @@ final class GatewayAndMessagesTest extends TestCase
             self::assertTrue($currencies->contains($c), "Missing crypto currency {$code}");
             self::assertSame($expectedMinor, $currencies->subunitFor($c), "Subunit mismatch for {$code}");
         }
+    }
+
+    public function testEnvironmentIsolationAndStrictBooleanIsTestFailClosed(): void
+    {
+        $makeLiveGateway = function (array $responses = []): Gateway {
+            [$gw] = $this->createGatewayWithMock($responses);
+            $gw->initialize([
+                'apiKey'        => 'pk_live_key',
+                'apiSecret'     => 'sk_live_secret',
+                'webhookSecret' => self::WEBHOOK_SECRET,
+                'projectId'     => 'prj_live_1',
+                'testMode'      => false,
+            ]);
+
+            return $gw;
+        };
+
+        $sendNotif = static function (Gateway $gw, array $eventData): \Omnipay\Paymos\Message\AcceptNotificationResponse {
+            $body = json_encode([
+                'event_id'    => 'evt_env_1',
+                'event_type'  => 'invoice.paid',
+                'version'     => 1,
+                'occurred_at' => self::TIMESTAMP,
+                'data'        => $eventData,
+            ], JSON_THROW_ON_ERROR);
+            $sig = WebhookVerifier::buildSignatureHeader(self::WEBHOOK_SECRET, self::TIMESTAMP, $body);
+
+            return $gw->acceptNotification([
+                'httpMethod' => 'POST',
+                'headers'    => ['X-Webhook-Signature' => $sig],
+                'rawBody'    => $body,
+                'nowSeconds' => self::TIMESTAMP,
+            ])->send();
+        };
+
+        $liveGw = $makeLiveGateway();
+
+        // 1. Live gateway accepts matching live invoice.paid
+        $okLive = $sendNotif($liveGw, [
+            'invoice_id' => 'inv_live_ok',
+            'project_id' => 'prj_live_1',
+            'status'     => 'paid',
+            'is_test'    => false,
+        ]);
+        self::assertTrue($okLive->isSuccessful());
+        self::assertSame(NotificationInterface::STATUS_COMPLETED, $okLive->getTransactionStatus());
+        self::assertFalse($okLive->isTest());
+
+        // 2. Live gateway rejects sandbox invoice.paid (is_test: true) with 403 environment_mismatch
+        try {
+            $sendNotif($liveGw, [
+                'invoice_id' => 'inv_sb_attack',
+                'project_id' => 'prj_live_1',
+                'status'     => 'paid',
+                'is_test'    => true,
+            ]);
+            self::fail('Expected 403 WebhookException for sandbox webhook in live gateway');
+        } catch (WebhookException $e) {
+            self::assertSame(403, $e->getHttpStatus());
+            self::assertSame('environment_mismatch', $e->getProblemDetails()->getCode());
+        }
+
+        // 3. Live gateway rejects missing, null, int, and string is_test fail-closed with 400 invalid_payload
+        foreach ([
+            ['invoice_id' => 'inv_missing', 'project_id' => 'prj_live_1', 'status' => 'paid'],
+            ['invoice_id' => 'inv_null', 'project_id' => 'prj_live_1', 'status' => 'paid', 'is_test' => null],
+            ['invoice_id' => 'inv_int0', 'project_id' => 'prj_live_1', 'status' => 'paid', 'is_test' => 0],
+            ['invoice_id' => 'inv_int1', 'project_id' => 'prj_live_1', 'status' => 'paid', 'is_test' => 1],
+            ['invoice_id' => 'inv_str', 'project_id' => 'prj_live_1', 'status' => 'paid', 'is_test' => 'false'],
+        ] as $badData) {
+            try {
+                $sendNotif($liveGw, $badData);
+                self::fail('Expected 400 WebhookException for missing/non-bool is_test');
+            } catch (WebhookException $e) {
+                self::assertSame(400, $e->getHttpStatus());
+                self::assertSame('invalid_payload', $e->getProblemDetails()->getCode());
+            }
+        }
+
+        // 4. Live gateway rejects project_id mismatch with 403 project_mismatch
+        try {
+            $sendNotif($liveGw, [
+                'invoice_id' => 'inv_wrong_prj',
+                'project_id' => 'prj_other',
+                'status'     => 'paid',
+                'is_test'    => false,
+            ]);
+            self::fail('Expected 403 WebhookException for project_id mismatch');
+        } catch (WebhookException $e) {
+            self::assertSame(403, $e->getHttpStatus());
+            self::assertSame('project_mismatch', $e->getProblemDetails()->getCode());
+        }
+
+        // 5. Sandbox gateway rejects live invoice.paid (is_test: false) with 403 environment_mismatch
+        [$sandboxGw] = $this->createGatewayWithMock([]);
+        try {
+            $sendNotif($sandboxGw, [
+                'invoice_id' => 'inv_live_in_sb',
+                'project_id' => 'prj_1',
+                'status'     => 'paid',
+                'is_test'    => false,
+            ]);
+            self::fail('Expected 403 WebhookException for live webhook in sandbox gateway');
+        } catch (WebhookException $e) {
+            self::assertSame(403, $e->getHttpStatus());
+            self::assertSame('environment_mismatch', $e->getProblemDetails()->getCode());
+        }
+
+        // 6. Direct AcceptNotificationResponse fails closed on mismatched or missing is_test
+        $liveReq = $liveGw->acceptNotification();
+        $directMismatch = new \Omnipay\Paymos\Message\AcceptNotificationResponse($liveReq, [
+            'event_id'   => 'evt_direct_1',
+            'event_type' => 'invoice.paid',
+            'data'       => ['invoice_id' => 'inv_sb', 'project_id' => 'prj_live_1', 'is_test' => true],
+        ]);
+        self::assertTrue($directMismatch->isTest());
+        self::assertFalse($directMismatch->isSuccessful());
+        self::assertSame(NotificationInterface::STATUS_FAILED, $directMismatch->getTransactionStatus());
+
+        $directMissing = new \Omnipay\Paymos\Message\AcceptNotificationResponse($liveReq, [
+            'event_id'   => 'evt_direct_2',
+            'event_type' => 'invoice.paid',
+            'data'       => ['invoice_id' => 'inv_missing', 'project_id' => 'prj_live_1'],
+        ]);
+        self::assertNull($directMissing->isTest());
+        self::assertFalse($directMissing->isSuccessful());
+        self::assertSame(NotificationInterface::STATUS_FAILED, $directMissing->getTransactionStatus());
+
+        $directCancelledMismatch = new \Omnipay\Paymos\Message\AcceptNotificationResponse($liveReq, [
+            'event_id'   => 'evt_direct_3',
+            'event_type' => 'invoice.cancelled',
+            'data'       => ['invoice_id' => 'inv_sb_cancel', 'project_id' => 'prj_live_1', 'is_test' => true],
+        ]);
+        self::assertFalse($directCancelledMismatch->isCancelled());
+        self::assertSame(NotificationInterface::STATUS_FAILED, $directCancelledMismatch->getTransactionStatus());
+
+        // 7. FetchTransactionResponse enforces strict boolean is_test === testMode and projectId across all status predicates
+        $fetchLiveGw = $makeLiveGateway([
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_ok',
+                'project_id' => 'prj_live_1',
+                'status'     => 'paid',
+                'is_test'    => false,
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_sb',
+                'project_id' => 'prj_live_1',
+                'status'     => 'paid',
+                'is_test'    => true,
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_missing',
+                'project_id' => 'prj_live_1',
+                'status'     => 'paid',
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_str',
+                'project_id' => 'prj_live_1',
+                'status'     => 'paid',
+                'is_test'    => 'false',
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_prj',
+                'project_id' => 'prj_other',
+                'status'     => 'paid',
+                'is_test'    => false,
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_sb_exp',
+                'project_id' => 'prj_live_1',
+                'status'     => 'expired',
+                'is_test'    => true,
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_sb_under',
+                'project_id' => 'prj_live_1',
+                'status'     => 'underpaid',
+                'is_test'    => true,
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'invoice_id' => 'inv_fetch_sb_open',
+                'project_id' => 'prj_live_1',
+                'status'     => 'confirming',
+                'is_test'    => true,
+            ], JSON_THROW_ON_ERROR)),
+        ]);
+
+        $rOk = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_ok'])->send();
+        self::assertTrue($rOk->isSuccessful());
+        self::assertFalse($rOk->isTest());
+
+        $rSb = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_sb'])->send();
+        self::assertFalse($rSb->isSuccessful());
+        self::assertFalse($rSb->isTerminal());
+        self::assertTrue($rSb->isTest());
+
+        $rMissing = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_missing'])->send();
+        self::assertFalse($rMissing->isSuccessful());
+        self::assertFalse($rMissing->isTerminal());
+        self::assertNull($rMissing->isTest());
+
+        $rStr = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_str'])->send();
+        self::assertFalse($rStr->isSuccessful());
+        self::assertNull($rStr->isTest());
+
+        $rWrongPrj = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_prj'])->send();
+        self::assertFalse($rWrongPrj->isSuccessful());
+
+        $rSbExp = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_sb_exp'])->send();
+        self::assertFalse($rSbExp->isCancelled());
+        self::assertFalse($rSbExp->isExpired());
+        self::assertFalse($rSbExp->isTerminal());
+        self::assertSame('expired', $rSbExp->getInvoiceStatus());
+
+        $rSbUnder = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_sb_under'])->send();
+        self::assertFalse($rSbUnder->isUnderpaid());
+        self::assertFalse($rSbUnder->isTerminal());
+
+        $rSbOpen = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_sb_open'])->send();
+        self::assertSame('confirming', $rSbOpen->getInvoiceStatus());
+        self::assertFalse($rSbOpen->isPending());
     }
 }

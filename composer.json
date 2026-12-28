@@ -1,71 +1,71 @@
 {
-    "name": "paymos/omnipay-paymos",
-    "type": "library",
-    "description": "Paymos driver for the Omnipay PHP payment processing library",
-    "keywords": [
-        "gateway",
-        "merchant",
-        "omnipay",
-        "pay",
-        "payment",
-        "paymos",
-        "crypto",
-        "usdt",
-        "usdc",
-        "checkout",
-        "webhook"
-    ],
-    "homepage": "https://paymos.io/docs/server-sdks",
-    "license": "MIT",
-    "authors": [
-        {
-            "name": "Alex Volkov",
-            "email": "alex@paymos.io",
-            "homepage": "https://paymos.io",
-            "role": "Maintainer"
-        }
-    ],
-    "support": {
-        "email": "support@paymos.io",
-        "docs": "https://paymos.io/docs/server-sdks",
-        "issues": "https://github.com/Paymos-labs/omnipay-paymos/issues",
-        "source": "https://github.com/Paymos-labs/omnipay-paymos"
+  "name": "paymos/omnipay-paymos",
+  "type": "library",
+  "description": "Paymos driver for the Omnipay PHP payment processing library",
+  "keywords": [
+    "gateway",
+    "merchant",
+    "omnipay",
+    "pay",
+    "payment",
+    "paymos",
+    "crypto",
+    "usdt",
+    "usdc",
+    "checkout",
+    "webhook"
+  ],
+  "homepage": "https://paymos.io/docs/server-sdks",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Alex Volkov",
+      "email": "alex@paymos.io",
+      "homepage": "https://paymos.io",
+      "role": "Maintainer"
+    }
+  ],
+  "support": {
+    "email": "support@paymos.io",
+    "docs": "https://paymos.io/docs/server-sdks",
+    "issues": "https://github.com/Paymos-labs/omnipay-paymos/issues",
+    "source": "https://github.com/Paymos-labs/omnipay-paymos"
+  },
+  "autoload": {
+    "psr-4": {
+      "Omnipay\\Paymos\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Omnipay\\Paymos\\Tests\\": "tests/"
+    }
+  },
+  "require": {
+    "php": "^8.1",
+    "ext-json": "*",
+    "omnipay/common": "^3.2"
+  },
+  "require-dev": {
+    "http-interop/http-factory-guzzle": "^1.2",
+    "omnipay/tests": "^4.1",
+    "phpunit/phpunit": "^10.5"
+  },
+  "scripts": {
+    "test": "phpunit",
+    "lint": "find src tests -name '*.php' -print0 | xargs -0 -n1 php -l"
+  },
+  "config": {
+    "allow-plugins": {
+      "php-http/discovery": true
     },
-    "autoload": {
-        "psr-4": {
-            "Omnipay\\Paymos\\": "src/"
-        }
-    },
-    "autoload-dev": {
-        "psr-4": {
-            "Omnipay\\Paymos\\Tests\\": "tests/"
-        }
-    },
-    "require": {
-        "php": "^8.1",
-        "ext-json": "*",
-        "omnipay/common": "^3.2"
-    },
-    "require-dev": {
-        "http-interop/http-factory-guzzle": "^1.2",
-        "omnipay/tests": "^4.1",
-        "phpunit/phpunit": "^10.5"
-    },
-    "scripts": {
-        "test": "phpunit",
-        "lint": "find src tests -name '*.php' -print0 | xargs -0 -n1 php -l"
-    },
-    "config": {
-        "allow-plugins": {
-            "php-http/discovery": true
-        },
-        "sort-packages": true
-    },
-    "extra": {
-        "branch-alias": {
-            "dev-main": "1.0.x-dev"
-        }
-    },
-    "minimum-stability": "stable",
-    "prefer-stable": true
+    "sort-packages": true
+  },
+  "extra": {
+    "branch-alias": {
+      "dev-main": "1.0.x-dev"
+    }
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true
 }

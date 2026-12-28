@@ -98,6 +98,15 @@ final class AcceptNotificationResponse extends AbstractPaymosResponse implements
         return $this->getEventType() === 'invoice.paid_late';
     }
 
+    public function isTest(): ?bool
+    {
+        $eventData = $this->getEventData();
+
+        return array_key_exists('is_test', $eventData) && is_bool($eventData['is_test'])
+            ? $eventData['is_test']
+            : null;
+    }
+
     public function getInvoiceId(): ?string
     {
         $eventData = $this->getEventData();
@@ -145,6 +154,10 @@ final class AcceptNotificationResponse extends AbstractPaymosResponse implements
 
     public function getTransactionStatus(): string
     {
+        if (!$this->hasMatchingEnvironment()) {
+            return NotificationInterface::STATUS_FAILED;
+        }
+
         $eventType = $this->getEventType();
         if ($eventType !== null && isset(self::EVENT_STATUS_MAP[$eventType])) {
             return self::EVENT_STATUS_MAP[$eventType];
@@ -155,6 +168,10 @@ final class AcceptNotificationResponse extends AbstractPaymosResponse implements
 
     public function isSuccessful(): bool
     {
+        if (!$this->hasMatchingEnvironment()) {
+            return false;
+        }
+
         return $this->getTransactionStatus() === NotificationInterface::STATUS_COMPLETED;
     }
 
@@ -165,11 +182,19 @@ final class AcceptNotificationResponse extends AbstractPaymosResponse implements
 
     public function isCancelled(): bool
     {
+        if (!$this->hasMatchingEnvironment()) {
+            return false;
+        }
+
         return in_array($this->getEventType(), ['invoice.cancelled', 'invoice.expired', 'withdrawal.cancelled'], true);
     }
 
     public function getMessage(): string
     {
+        if (!$this->hasMatchingEnvironment()) {
+            return 'Paymos webhook event failed environment or project validation.';
+        }
+
         $eventType = $this->getEventType();
         if ($eventType === 'invoice.paid_late') {
             return 'Paymos reported a late payment after invoice closure (manual review required).';
@@ -179,5 +204,35 @@ final class AcceptNotificationResponse extends AbstractPaymosResponse implements
         }
 
         return 'Verified Paymos webhook event.';
+    }
+
+    private function hasMatchingEnvironment(): bool
+    {
+        $isTest = $this->isTest();
+        if ($isTest === null) {
+            return false;
+        }
+
+        $request = $this->getRequest();
+        if (!method_exists($request, 'getTestMode')) {
+            return false;
+        }
+
+        if ($isTest !== (bool) $request->getTestMode()) {
+            return false;
+        }
+
+        if (method_exists($request, 'getProjectId')) {
+            $configuredProjectId = trim((string) $request->getProjectId());
+            if ($configuredProjectId !== '') {
+                $eventData = $this->getEventData();
+                $eventProjectId = $eventData['project_id'] ?? null;
+                if (!is_string($eventProjectId) || $eventProjectId !== $configuredProjectId) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

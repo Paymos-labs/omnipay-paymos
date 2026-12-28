@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnipay\Paymos\Message;
 
 use Omnipay\Paymos\Exception\WebhookException;
+use Omnipay\Paymos\Support\ProblemDetails;
 use Omnipay\Paymos\Support\WebhookVerifier;
 
 /**
@@ -189,7 +190,47 @@ final class AcceptNotificationRequest extends AbstractPaymosRequest
             $rawQueryString
         );
 
-        return $verified['event'];
+        $event = $verified['event'];
+        $eventData = isset($event['data']) && is_array($event['data']) ? $event['data'] : [];
+        $rawIsTest = array_key_exists('is_test', $eventData) ? $eventData['is_test'] : null;
+
+        if (!is_bool($rawIsTest)) {
+            throw new WebhookException(
+                WebhookVerifier::problemForFailure(400, 'invalid_payload'),
+                'invalid_is_test'
+            );
+        }
+
+        $expectedTestMode = (bool) $this->getTestMode();
+        if ($rawIsTest !== $expectedTestMode) {
+            throw new WebhookException(
+                ProblemDetails::create(
+                    403,
+                    'environment_mismatch',
+                    'Webhook event environment does not match the configured gateway testMode.',
+                    'Forbidden'
+                ),
+                'environment_mismatch'
+            );
+        }
+
+        $configuredProjectId = trim($this->getProjectId());
+        if ($configuredProjectId !== '') {
+            $eventProjectId = $eventData['project_id'] ?? null;
+            if (!is_string($eventProjectId) || $eventProjectId !== $configuredProjectId) {
+                throw new WebhookException(
+                    ProblemDetails::create(
+                        403,
+                        'project_mismatch',
+                        'Webhook event project_id does not match the configured gateway projectId.',
+                        'Forbidden'
+                    ),
+                    'project_mismatch'
+                );
+            }
+        }
+
+        return $event;
     }
 
     /**

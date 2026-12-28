@@ -25,18 +25,64 @@ final class FetchTransactionResponse extends AbstractPaymosResponse
         return is_string($status) && Catalog::isInvoiceStatus($status) ? $status : null;
     }
 
+    public function isTest(): ?bool
+    {
+        if ($this->problem !== null) {
+            return null;
+        }
+
+        return array_key_exists('is_test', $this->data) && is_bool($this->data['is_test'])
+            ? $this->data['is_test']
+            : null;
+    }
+
     public function isSuccessful(): bool
     {
         if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+        if (!$this->hasMatchingEnvironment()) {
             return false;
         }
 
         return in_array($this->getInvoiceStatus(), Catalog::SETTLED_INVOICE_STATUSES, true);
     }
 
+    private function hasMatchingEnvironment(): bool
+    {
+        $isTest = $this->isTest();
+        if ($isTest === null) {
+            return false;
+        }
+
+        $request = $this->getRequest();
+        if (!method_exists($request, 'getTestMode')) {
+            return false;
+        }
+
+        if ($isTest !== (bool) $request->getTestMode()) {
+            return false;
+        }
+
+        if (method_exists($request, 'getProjectId')) {
+            $configuredProjectId = trim((string) $request->getProjectId());
+            if ($configuredProjectId !== '') {
+                $invoiceProjectId = $this->data['project_id'] ?? null;
+                if (!is_string($invoiceProjectId) || $invoiceProjectId !== $configuredProjectId) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
     public function isPending(): bool
     {
         if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+        if (!$this->hasMatchingEnvironment()) {
             return false;
         }
 
@@ -48,6 +94,9 @@ final class FetchTransactionResponse extends AbstractPaymosResponse
         if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
             return false;
         }
+        if (!$this->hasMatchingEnvironment()) {
+            return false;
+        }
 
         return in_array($this->getInvoiceStatus(), ['cancelled', 'expired'], true);
     }
@@ -55,6 +104,9 @@ final class FetchTransactionResponse extends AbstractPaymosResponse
     public function isUnderpaid(): bool
     {
         if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+        if (!$this->hasMatchingEnvironment()) {
             return false;
         }
 
@@ -66,6 +118,9 @@ final class FetchTransactionResponse extends AbstractPaymosResponse
         if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
             return false;
         }
+        if (!$this->hasMatchingEnvironment()) {
+            return false;
+        }
 
         return $this->getInvoiceStatus() === 'expired';
     }
@@ -73,6 +128,9 @@ final class FetchTransactionResponse extends AbstractPaymosResponse
     public function isTerminal(): bool
     {
         if ($this->problem !== null || $this->httpStatus < 200 || $this->httpStatus >= 300) {
+            return false;
+        }
+        if (!$this->hasMatchingEnvironment()) {
             return false;
         }
 
