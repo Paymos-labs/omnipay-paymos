@@ -17,6 +17,7 @@ use Omnipay\Paymos\Exception\WebhookException;
 use Omnipay\Paymos\Gateway;
 use Omnipay\Paymos\Support\Catalog;
 use Omnipay\Paymos\Support\Redactor;
+use Omnipay\Paymos\Support\Signer;
 use Omnipay\Paymos\Support\WebhookVerifier;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -228,7 +229,7 @@ final class GatewayAndMessagesTest extends TestCase
         }
     }
 
-    public function testVoidCancelInvoiceSignsEmptyBodyVector(): void
+    public function testVoidCancelInvoiceSendsJsonReasonAndSignedBody(): void
     {
         $cancelJson = json_encode([
             'invoice_id' => 'inv_74BPZFhr9qy9Uz2fbRkdJX',
@@ -237,8 +238,10 @@ final class GatewayAndMessagesTest extends TestCase
 
         [$gateway, $recorder] = $this->createGatewayWithMock([
             new Response(200, ['Content-Type' => 'application/json'], $cancelJson),
+            new Response(200, ['Content-Type' => 'application/json'], $cancelJson),
         ]);
 
+        // Default reason keeps Omnipay void()/cancelInvoice() ergonomic while sending valid JSON {"reason": ...}
         $res = $gateway->cancelInvoice([
             'transactionReference' => 'inv_74BPZFhr9qy9Uz2fbRkdJX',
             'requestTimestamp'     => self::TIMESTAMP,
@@ -247,11 +250,45 @@ final class GatewayAndMessagesTest extends TestCase
         self::assertTrue($res->isSuccessful());
         self::assertTrue($res->isCancelled());
         self::assertSame('inv_74BPZFhr9qy9Uz2fbRkdJX', $res->getTransactionReference());
-        self::assertNull($recorder->requests[0]['body']);
-        self::assertSame(
-            'HMAC-SHA256 pk_test_key:3vOr/bIyVDPQWapX33E1H5tdzAseP+orHIX0q/HNuR8=',
-            $recorder->requests[0]['headers']['Authorization']
+        $expectedDefaultBody = '{"reason":"Cancelled by merchant"}';
+        self::assertSame($expectedDefaultBody, $recorder->requests[0]['body']);
+        self::assertSame('application/json; charset=utf-8', $recorder->requests[0]['headers']['Content-Type']);
+        $expectedDefaultSig = Signer::signRequest(
+            self::API_KEY,
+            self::API_SECRET,
+            self::TIMESTAMP,
+            'POST',
+            '/v1/invoices/inv_74BPZFhr9qy9Uz2fbRkdJX/cancel',
+            '',
+            $expectedDefaultBody,
+            Catalog::API_BASE_URL,
+            false,
+            true
         );
+        self::assertSame($expectedDefaultSig['authorization'], $recorder->requests[0]['headers']['Authorization']);
+
+        // Explicit custom reason
+        $customRes = $gateway->cancelInvoice([
+            'transactionReference' => 'inv_74BPZFhr9qy9Uz2fbRkdJX',
+            'reason'               => 'Customer requested cancellation',
+            'requestTimestamp'     => self::TIMESTAMP,
+        ])->send();
+        self::assertTrue($customRes->isCancelled());
+        self::assertSame('{"reason":"Customer requested cancellation"}', $recorder->requests[1]['body']);
+        self::assertSame('application/json; charset=utf-8', $recorder->requests[1]['headers']['Content-Type']);
+
+        // Reject blank, control-char, >500 char, non-string, and credential-bearing reasons
+        foreach (['', '   ', "bad\nreason", str_repeat('a', 501), 'sk_test_leaked', 123] as $badReason) {
+            try {
+                $gateway->cancelInvoice([
+                    'transactionReference' => 'inv_74BPZFhr9qy9Uz2fbRkdJX',
+                    'reason'               => $badReason,
+                ])->getData();
+                self::fail('Expected InvalidRequestException for invalid cancel reason');
+            } catch (InvalidRequestException $e) {
+                self::assertNull($e->getPrevious());
+            }
+        }
     }
 
     public function testRefundSucceedsWithPaymentKeyAndRejectsPayoutKey(): void
@@ -691,16 +728,17 @@ final class GatewayAndMessagesTest extends TestCase
             }
         }
 
-        // L-1: customerFeePercent rejects untrimmed strings and IEEE-754 boundary > 100
-        foreach (['0', '50', '100', '100.00', 0, 50, 100, 12.5] as $goodFee) {
+        // B9-13 / L-1: customerFeePercent strictly validates integer 0..100 and serializes as JSON integer
+        foreach ([['0', 0], ['50', 50], ['100', 100], [0, 0], [50, 50], [100, 100]] as [$goodFee, $expectedInt]) {
             $data = $gateway->purchase([
                 'amount'             => '10.00',
                 'currency'           => 'USD',
                 'customerFeePercent' => $goodFee,
             ])->getData();
-            self::assertArrayHasKey('customer_fee_percent', $data);
+            self::assertSame($expectedInt, $data['customer_fee_percent']);
+            self::assertStringContainsString('"customer_fee_percent":' . $expectedInt, json_encode($data, JSON_THROW_ON_ERROR));
         }
-        foreach ([' 50 ', "\u{00A0}50", "50\u{200B}", '', '100.000000000000001', '100.01', '101', -1, 101, INF, NAN] as $badFee) {
+        foreach ([' 50 ', "\u{00A0}50", "50\u{200B}", '', '05', '12.5', '100.00', '100.000000000000001', '100.01', '101', -1, 101, 12.5, 50.0, true, false, INF, NAN] as $badFee) {
             try {
                 $gateway->purchase([
                     'amount'             => '10.00',
@@ -1184,5 +1222,58 @@ final class GatewayAndMessagesTest extends TestCase
         $rSbOpen = $fetchLiveGw->fetchTransaction(['transactionReference' => 'inv_fetch_sb_open'])->send();
         self::assertSame('confirming', $rSbOpen->getInvoiceStatus());
         self::assertFalse($rSbOpen->isPending());
+
+        // 8. A10-02: Strict boolean testMode rejects string 'false'/'true'/int 0/1 (no PHP truthy coercion)
+        foreach (['false', 'true', '0', '1', 0, 1] as $badMode) {
+            [$badModeGw] = $this->createGatewayWithMock([]);
+            $badModeGw->initialize([
+                'apiKey'        => 'pk_live_key',
+                'apiSecret'     => 'sk_live_secret',
+                'webhookSecret' => self::WEBHOOK_SECRET,
+                'projectId'     => 'prj_live_1',
+                'testMode'      => $badMode,
+            ]);
+            self::assertSame('(invalid)', $badModeGw->__debugInfo()['testMode']);
+            try {
+                $badModeGw->fetchTransaction(['transactionReference' => 'inv_1'])->send();
+                self::fail('Expected InvalidRequestException for non-bool testMode on fetchTransaction');
+            } catch (InvalidRequestException) {
+                self::addToAssertionCount(1);
+            }
+            try {
+                $sendNotif($badModeGw, ['invoice_id' => 'inv_1', 'project_id' => 'prj_live_1', 'is_test' => false]);
+                self::fail('Expected InvalidRequestException for non-bool testMode on acceptNotification');
+            } catch (InvalidRequestException) {
+                self::addToAssertionCount(1);
+            }
+        }
+
+        // 9. A10-02: apiKey / apiSecret prefix parity with testMode in AcceptNotificationRequest & AcceptNotificationResponse
+        [$mismatchKeyGw] = $this->createGatewayWithMock([]);
+        $mismatchKeyGw->initialize([
+            'apiKey'        => 'pk_test_key',
+            'apiSecret'     => 'sk_live_secret',
+            'webhookSecret' => self::WEBHOOK_SECRET,
+            'projectId'     => 'prj_live_1',
+            'testMode'      => false,
+        ]);
+        try {
+            $sendNotif($mismatchKeyGw, ['invoice_id' => 'inv_1', 'project_id' => 'prj_live_1', 'is_test' => false]);
+            self::fail('Expected 403 environment_mismatch when apiKey prefix conflicts with testMode');
+        } catch (WebhookException $e) {
+            self::assertSame(403, $e->getHttpStatus());
+            self::assertSame('environment_mismatch', $e->getProblemDetails()->getCode());
+        }
+
+        $directMismatchKeyResp = new \Omnipay\Paymos\Message\AcceptNotificationResponse(
+            $mismatchKeyGw->acceptNotification(),
+            [
+                'event_id'   => 'evt_key_mismatch',
+                'event_type' => 'invoice.paid',
+                'data'       => ['invoice_id' => 'inv_1', 'project_id' => 'prj_live_1', 'is_test' => false],
+            ]
+        );
+        self::assertFalse($directMismatchKeyResp->isSuccessful());
+        self::assertSame(NotificationInterface::STATUS_FAILED, $directMismatchKeyResp->getTransactionStatus());
     }
 }

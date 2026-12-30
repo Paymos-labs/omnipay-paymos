@@ -20,6 +20,111 @@ namespace Money {
     }
 }
 
+namespace Symfony\Component\HttpFoundation {
+    if (!class_exists(Request::class)) {
+        class Request
+        {
+        }
+    }
+}
+
+namespace Omnipay\Common {
+    if (!interface_exists(ItemInterface::class)) {
+        interface ItemInterface
+        {
+            public function getName();
+
+            public function getDescription();
+
+            public function getQuantity();
+
+            public function getPrice();
+        }
+    }
+
+    if (!class_exists(AbstractGateway::class)) {
+        abstract class AbstractGateway
+        {
+            /** @var array<string, mixed> */
+            protected $parameters = [];
+
+            /** @var mixed */
+            protected $httpClient;
+
+            /** @var mixed */
+            protected $httpRequest;
+
+            public function __construct($httpClient = null, $httpRequest = null)
+            {
+                $this->httpClient = $httpClient;
+                $this->httpRequest = $httpRequest;
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function getDefaultParameters()
+            {
+                return [];
+            }
+
+            /**
+             * @param array<string, mixed> $parameters
+             * @return $this
+             */
+            public function initialize(array $parameters = [])
+            {
+                $this->parameters = $this->getDefaultParameters();
+                foreach ($parameters as $key => $value) {
+                    $setter = 'set' . ucfirst((string) $key);
+                    if (method_exists($this, $setter)) {
+                        $this->{$setter}($value);
+                    } else {
+                        $this->parameters[$key] = $value;
+                    }
+                }
+
+                return $this;
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function getParameters()
+            {
+                return $this->parameters;
+            }
+
+            public function getParameter($key)
+            {
+                return $this->parameters[$key] ?? null;
+            }
+
+            public function setParameter($key, $value)
+            {
+                $this->parameters[$key] = $value;
+
+                return $this;
+            }
+
+            public function getTestMode()
+            {
+                return $this->getParameter('testMode');
+            }
+
+            public function setTestMode($value)
+            {
+                return $this->setParameter('testMode', $value);
+            }
+
+            protected function getDefaultHttpClient()
+            {
+                return null;
+            }
+        }
+    }
+}
+
 namespace Psr\Http\Message {
     if (!interface_exists(StreamInterface::class)) {
         interface StreamInterface
@@ -83,6 +188,19 @@ namespace Omnipay\Common\Message {
             public function getData();
 
             public function isSuccessful();
+        }
+    }
+
+    if (!interface_exists(RedirectResponseInterface::class)) {
+        interface RedirectResponseInterface extends ResponseInterface
+        {
+            public function isRedirect();
+
+            public function getRedirectUrl();
+
+            public function getRedirectMethod();
+
+            public function getRedirectData();
         }
     }
 
@@ -159,12 +277,47 @@ namespace Omnipay\Common\Message {
 
             public function getTestMode()
             {
-                return (bool) $this->getParameter('testMode');
+                return $this->getParameter('testMode');
             }
 
             public function setTestMode($value)
             {
-                return $this->setParameter('testMode', (bool) $value);
+                return $this->setParameter('testMode', $value);
+            }
+
+            public function getCurrency()
+            {
+                return $this->getParameter('currency');
+            }
+
+            public function setCurrency($value)
+            {
+                return $this->setParameter('currency', $value);
+            }
+
+            public function getAmount()
+            {
+                return $this->getParameter('amount');
+            }
+
+            public function setAmount($value)
+            {
+                return $this->setParameter('amount', $value);
+            }
+
+            public function getTransactionId()
+            {
+                return $this->getParameter('transactionId');
+            }
+
+            public function setTransactionId($value)
+            {
+                return $this->setParameter('transactionId', $value);
+            }
+
+            public function getItems()
+            {
+                return $this->getParameter('items');
             }
 
             public function getTransactionReference()
@@ -227,13 +380,21 @@ namespace Omnipay\Common\Message {
 }
 
 namespace {
+    use Omnipay\Common\Exception\InvalidRequestException;
     use Omnipay\Common\Http\ClientInterface;
     use Omnipay\Common\Message\NotificationInterface;
     use Omnipay\Paymos\Exception\WebhookException;
+    use Omnipay\Paymos\Gateway;
     use Omnipay\Paymos\Message\AcceptNotificationRequest;
     use Omnipay\Paymos\Message\AcceptNotificationResponse;
+    use Omnipay\Paymos\Message\CancelInvoiceRequest;
+    use Omnipay\Paymos\Message\CancelInvoiceResponse;
     use Omnipay\Paymos\Message\FetchTransactionRequest;
     use Omnipay\Paymos\Message\FetchTransactionResponse;
+    use Omnipay\Paymos\Message\PurchaseRequest;
+    use Omnipay\Paymos\Message\PurchaseResponse;
+    use Omnipay\Paymos\Support\Catalog;
+    use Omnipay\Paymos\Support\Signer;
     use Omnipay\Paymos\Support\WebhookVerifier;
     use Psr\Http\Message\ResponseInterface;
     use Psr\Http\Message\StreamInterface;
@@ -666,6 +827,303 @@ namespace {
         $assertSame(false, $rLiveInSb->isSuccessful(), 'Live paid invoice in sandbox mode must fail closed');
         $assertSame(false, $rLiveInSb->isTest(), 'Live paid invoice isTest() === false');
         $assertTrue($rLiveInSb->getInvoiceStatus() === 'paid', 'Status remains observable');
+    });
+
+    // 6. A10-02: Strict boolean testMode (no PHP truthy coercion on 'false') + apiKey/apiSecret parity
+    $runTest('a10_02_strict_test_mode_and_credential_environment_parity', static function () use ($buildMockClient, $buildMockResponse, $secret, $now, $assertSame, $assertTrue): void {
+        // Non-boolean testMode values must be rejected in AcceptNotificationRequest, FetchTransactionRequest, and Gateway::__debugInfo()
+        foreach (['false', 'true', '0', '1', 0, 1] as $badMode) {
+            $gw = new Gateway($buildMockClient([]));
+            $gw->initialize([
+                'apiKey'        => 'pk_live_key',
+                'apiSecret'     => 'sk_live_secret',
+                'webhookSecret' => $secret,
+                'projectId'     => 'prj_live_1',
+                'testMode'      => $badMode,
+            ]);
+            $assertSame('(invalid)', $gw->__debugInfo()['testMode'], 'Gateway::__debugInfo must mark non-bool testMode as (invalid)');
+
+            $rawBody = json_encode([
+                'event_id'    => 'evt_strict_mode',
+                'event_type'  => 'invoice.paid',
+                'version'     => 1,
+                'occurred_at' => $now,
+                'data'        => ['invoice_id' => 'inv_1', 'project_id' => 'prj_live_1', 'is_test' => false],
+            ], JSON_THROW_ON_ERROR);
+            $sig = WebhookVerifier::buildSignatureHeader($secret, $now, $rawBody);
+
+            $notifReq = new AcceptNotificationRequest();
+            $notifReq->initialize([
+                'webhookSecret'  => $secret,
+                'projectId'      => 'prj_live_1',
+                'testMode'       => $badMode,
+                'httpMethod'     => 'POST',
+                'headers'        => ['X-Webhook-Signature' => $sig],
+                'rawBody'        => $rawBody,
+                'rawQueryString' => '',
+                'queryParams'    => [],
+                'nowSeconds'     => $now,
+            ]);
+            $threwNotif = false;
+            try {
+                $notifReq->send();
+            } catch (InvalidRequestException) {
+                $threwNotif = true;
+            }
+            $assertTrue($threwNotif, 'AcceptNotificationRequest must reject non-bool testMode: ' . var_export($badMode, true));
+
+            // Direct AcceptNotificationResponse & FetchTransactionResponse must fail closed on non-bool testMode
+            $directNotifResp = new AcceptNotificationResponse($notifReq, [
+                'event_id'   => 'evt_strict_direct',
+                'event_type' => 'invoice.paid',
+                'data'       => ['invoice_id' => 'inv_1', 'project_id' => 'prj_live_1', 'is_test' => true],
+            ]);
+            $assertSame(false, $directNotifResp->isSuccessful(), 'Direct AcceptNotificationResponse must fail closed on non-bool testMode');
+            $assertSame(NotificationInterface::STATUS_FAILED, $directNotifResp->getTransactionStatus(), 'Direct AcceptNotificationResponse status must be STATUS_FAILED');
+
+            $fetchReq = new FetchTransactionRequest($buildMockClient([]));
+            $fetchReq->initialize([
+                'apiKey'               => 'pk_live_key',
+                'apiSecret'            => 'sk_live_secret',
+                'projectId'            => 'prj_live_1',
+                'testMode'             => $badMode,
+                'transactionReference' => 'inv_1',
+                'requestTimestamp'     => $now,
+            ]);
+            $threwFetch = false;
+            try {
+                $fetchReq->send();
+            } catch (InvalidRequestException) {
+                $threwFetch = true;
+            }
+            $assertTrue($threwFetch, 'FetchTransactionRequest must reject non-bool testMode: ' . var_export($badMode, true));
+
+            $directFetchResp = new FetchTransactionResponse($fetchReq, [
+                'invoice_id' => 'inv_1',
+                'project_id' => 'prj_live_1',
+                'status'     => 'paid',
+                'is_test'    => true,
+            ]);
+            $assertSame(false, $directFetchResp->isSuccessful(), 'Direct FetchTransactionResponse must fail closed on non-bool testMode');
+        }
+
+        // Null testMode defaults cleanly to false (live)
+        $nullModeBody = json_encode([
+            'event_id'    => 'evt_null_mode',
+            'event_type'  => 'invoice.paid',
+            'version'     => 1,
+            'occurred_at' => $now,
+            'data'        => ['invoice_id' => 'inv_live_null', 'project_id' => 'prj_live_1', 'is_test' => false],
+        ], JSON_THROW_ON_ERROR);
+        $nullSig = WebhookVerifier::buildSignatureHeader($secret, $now, $nullModeBody);
+        $nullReq = new AcceptNotificationRequest();
+        $nullReq->initialize([
+            'webhookSecret'  => $secret,
+            'projectId'      => 'prj_live_1',
+            'testMode'       => null,
+            'httpMethod'     => 'POST',
+            'headers'        => ['X-Webhook-Signature' => $nullSig],
+            'rawBody'        => $nullModeBody,
+            'rawQueryString' => '',
+            'queryParams'    => [],
+            'nowSeconds'     => $now,
+        ]);
+        $nullResp = $nullReq->send();
+        $assertSame(true, $nullResp->isSuccessful(), 'Null testMode must default to false (live)');
+
+        // apiKey / apiSecret prefix mismatch against testMode fails closed with 403 environment_mismatch
+        $mismatchCases = [
+            ['testMode' => false, 'apiKey' => 'pk_test_key', 'apiSecret' => '', 'is_test' => false],
+            ['testMode' => true,  'apiKey' => 'pk_live_key', 'apiSecret' => '', 'is_test' => true],
+            ['testMode' => false, 'apiKey' => '',            'apiSecret' => 'sk_test_secret', 'is_test' => false],
+            ['testMode' => true,  'apiKey' => '',            'apiSecret' => 'sk_live_secret', 'is_test' => true],
+            ['testMode' => false, 'apiKey' => 'wgt_invalid', 'apiSecret' => '', 'is_test' => false],
+        ];
+        foreach ($mismatchCases as $idx => $case) {
+            $body = json_encode([
+                'event_id'    => 'evt_cred_par_' . $idx,
+                'event_type'  => 'invoice.paid',
+                'version'     => 1,
+                'occurred_at' => $now,
+                'data'        => ['invoice_id' => 'inv_p_' . $idx, 'project_id' => 'prj_live_1', 'is_test' => $case['is_test']],
+            ], JSON_THROW_ON_ERROR);
+            $sig = WebhookVerifier::buildSignatureHeader($secret, $now, $body);
+            $req = new AcceptNotificationRequest();
+            $req->initialize([
+                'apiKey'         => $case['apiKey'],
+                'apiSecret'      => $case['apiSecret'],
+                'webhookSecret'  => $secret,
+                'projectId'      => 'prj_live_1',
+                'testMode'       => $case['testMode'],
+                'httpMethod'     => 'POST',
+                'headers'        => ['X-Webhook-Signature' => $sig],
+                'rawBody'        => $body,
+                'rawQueryString' => '',
+                'queryParams'    => [],
+                'nowSeconds'     => $now,
+            ]);
+            $caught = null;
+            try {
+                $req->send();
+            } catch (WebhookException $e) {
+                $caught = $e;
+            }
+            $assertTrue($caught instanceof WebhookException, "Mismatch credential case #{$idx} must throw WebhookException");
+            $assertSame(403, $caught->getHttpStatus(), "Mismatch credential case #{$idx} must return HTTP 403");
+            $assertSame('environment_mismatch', $caught->getProblemDetails()->getCode(), "Mismatch credential case #{$idx} must use environment_mismatch");
+
+            // Direct AcceptNotificationResponse must also fail closed on credential mismatch
+            $directResp = new AcceptNotificationResponse($req, [
+                'event_id'   => 'evt_cred_direct_' . $idx,
+                'event_type' => 'invoice.paid',
+                'data'       => ['invoice_id' => 'inv_p_' . $idx, 'project_id' => 'prj_live_1', 'is_test' => $case['is_test']],
+            ]);
+            $assertSame(false, $directResp->isSuccessful(), "Direct AcceptNotificationResponse case #{$idx} must fail closed");
+            $assertSame(NotificationInterface::STATUS_FAILED, $directResp->getTransactionStatus(), "Direct AcceptNotificationResponse case #{$idx} must be STATUS_FAILED");
+        }
+    });
+
+    // 7. B9-13: CancelInvoiceRequest sends JSON {"reason": ...} + Content-Type + SHA-256 HMAC; PurchaseRequest integer customer_fee_percent
+    $runTest('b9_13_cancel_invoice_json_reason_and_purchase_integer_customer_fee_percent', static function () use ($buildMockResponse, $now, $assertSame, $assertTrue): void {
+        $recorded = [];
+        $recordingClient = new class ($recorded, [
+            $buildMockResponse(200, ['invoice_id' => 'inv_74BPZFhr9qy9Uz2fbRkdJX', 'status' => 'cancelled']),
+            $buildMockResponse(200, ['invoice_id' => 'inv_74BPZFhr9qy9Uz2fbRkdJX', 'status' => 'cancelled']),
+            $buildMockResponse(201, [
+                'invoice_id'  => 'inv_fee_int_1',
+                'project_id'  => 'prj_1',
+                'status'      => 'awaiting_client',
+                'is_test'     => true,
+                'payment_url' => 'https://checkout.paymos.io/invoice/inv_fee_int_1',
+            ]),
+        ]) implements ClientInterface {
+            /** @var list<array{method:string, uri:string, headers:array<string, string>, body:?string}> */
+            private array $recorded;
+            /** @var list<ResponseInterface> */
+            private array $queue;
+
+            /**
+             * @param list<array{method:string, uri:string, headers:array<string, string>, body:?string}> $recorded
+             * @param list<ResponseInterface>                                                           $queue
+             */
+            public function __construct(array &$recorded, array $queue)
+            {
+                $this->recorded = &$recorded;
+                $this->queue = $queue;
+            }
+
+            public function request($method, $uri, array $headers = [], $body = null, $protocolVersion = '1.1'): ResponseInterface
+            {
+                $this->recorded[] = [
+                    'method'  => (string) $method,
+                    'uri'     => (string) $uri,
+                    'headers' => $headers,
+                    'body'    => is_string($body) ? $body : null,
+                ];
+
+                return array_shift($this->queue);
+            }
+        };
+
+        // 7a. CancelInvoiceRequest without explicit reason sends default JSON {"reason":"Cancelled by merchant"}
+        $cancelDefault = new CancelInvoiceRequest($recordingClient);
+        $cancelDefault->initialize([
+            'apiKey'               => 'pk_test_key',
+            'apiSecret'            => 'sk_test_secret',
+            'testMode'             => true,
+            'transactionReference' => 'inv_74BPZFhr9qy9Uz2fbRkdJX',
+            'requestTimestamp'     => $now,
+        ]);
+        $cancelDefaultRes = $cancelDefault->send();
+        $assertTrue($cancelDefaultRes instanceof CancelInvoiceResponse, 'Expected CancelInvoiceResponse');
+        $assertSame(true, $cancelDefaultRes->isCancelled(), 'Expected default cancel to succeed');
+        $expectedDefaultBody = '{"reason":"Cancelled by merchant"}';
+        $assertSame($expectedDefaultBody, $recorded[0]['body'], 'Default cancel must send JSON reason body');
+        $assertSame('application/json; charset=utf-8', $recorded[0]['headers']['Content-Type'] ?? null, 'Default cancel must send JSON Content-Type');
+        $expectedSigned = Signer::signRequest(
+            'pk_test_key',
+            'sk_test_secret',
+            $now,
+            'POST',
+            '/v1/invoices/inv_74BPZFhr9qy9Uz2fbRkdJX/cancel',
+            '',
+            $expectedDefaultBody,
+            Catalog::API_BASE_URL,
+            false,
+            true
+        );
+        $assertSame($expectedSigned['authorization'], $recorded[0]['headers']['Authorization'] ?? null, 'Default cancel HMAC signature must match JSON body SHA-256');
+
+        // 7b. CancelInvoiceRequest with explicit custom reason
+        $cancelCustom = new CancelInvoiceRequest($recordingClient);
+        $cancelCustom->initialize([
+            'apiKey'               => 'pk_test_key',
+            'apiSecret'            => 'sk_test_secret',
+            'testMode'             => true,
+            'transactionReference' => 'inv_74BPZFhr9qy9Uz2fbRkdJX',
+            'reason'               => 'Customer changed mind',
+            'requestTimestamp'     => $now,
+        ]);
+        $assertSame('Customer changed mind', $cancelCustom->getReason(), 'getReason() must return configured reason');
+        $cancelCustom->send();
+        $assertSame('{"reason":"Customer changed mind"}', $recorded[1]['body'], 'Custom cancel must send JSON custom reason');
+        $assertSame('application/json; charset=utf-8', $recorded[1]['headers']['Content-Type'] ?? null, 'Custom cancel must send JSON Content-Type');
+
+        // 7c. CancelInvoiceRequest rejects blank, control-char, >500-char, credential-bearing, and non-string reasons
+        foreach (['', '   ', "bad\nreason", str_repeat('x', 501), 'sk_test_secret_leak', 123] as $badReason) {
+            $badCancel = new CancelInvoiceRequest($recordingClient);
+            $badCancel->initialize([
+                'apiKey'               => 'pk_test_key',
+                'apiSecret'            => 'sk_test_secret',
+                'testMode'             => true,
+                'transactionReference' => 'inv_74BPZFhr9qy9Uz2fbRkdJX',
+                'reason'               => $badReason,
+            ]);
+            $threw = false;
+            try {
+                $badCancel->getData();
+            } catch (InvalidRequestException) {
+                $threw = true;
+            }
+            $assertTrue($threw, 'CancelInvoiceRequest must reject invalid reason: ' . var_export($badReason, true));
+        }
+
+        // 7d. PurchaseRequest validates customer_fee_percent strictly as integer 0..100 and serializes as JSON int
+        $purchase = new PurchaseRequest($recordingClient);
+        $purchase->initialize([
+            'apiKey'             => 'pk_test_key',
+            'apiSecret'          => 'sk_test_secret',
+            'projectId'          => 'prj_1',
+            'testMode'           => true,
+            'amount'             => '25.00',
+            'currency'           => 'USD',
+            'customerFeePercent' => '50',
+            'requestTimestamp'   => $now,
+        ]);
+        $purchaseData = $purchase->getData();
+        $assertSame(50, $purchaseData['customer_fee_percent'], 'customer_fee_percent must be strict PHP int');
+        $purchaseRes = $purchase->send();
+        $assertTrue($purchaseRes instanceof PurchaseResponse, 'Expected PurchaseResponse');
+        $assertTrue(str_contains((string) $recorded[2]['body'], '"customer_fee_percent":50'), 'Wire JSON must serialize customer_fee_percent as JSON integer (not string)');
+        $assertTrue(!str_contains((string) $recorded[2]['body'], '"customer_fee_percent":"50"'), 'Wire JSON must NOT quote customer_fee_percent');
+
+        foreach ([['0', 0], ['50', 50], ['100', 100], [0, 0], [50, 50], [100, 100]] as [$in, $out]) {
+            $p = new PurchaseRequest($recordingClient);
+            $p->initialize(['projectId' => 'prj_1', 'amount' => '10.00', 'currency' => 'USD', 'customerFeePercent' => $in]);
+            $assertSame($out, $p->getData()['customer_fee_percent'], 'Boundary integer customer_fee_percent must succeed');
+        }
+
+        foreach ([' 50 ', '', '05', '12.5', '100.00', '101', '-1', -1, 101, 12.5, 50.0, true, false, INF, NAN] as $badFee) {
+            $p = new PurchaseRequest($recordingClient);
+            $p->initialize(['projectId' => 'prj_1', 'amount' => '10.00', 'currency' => 'USD', 'customerFeePercent' => $badFee]);
+            $threw = false;
+            try {
+                $p->getData();
+            } catch (InvalidRequestException) {
+                $threw = true;
+            }
+            $assertTrue($threw, 'PurchaseRequest must reject non-integer/out-of-range customer_fee_percent: ' . var_export($badFee, true));
+        }
     });
 
     echo "\nSummary: {$passed} passed, {$failed} failed (" . ($passed + $failed) . " total)\n";

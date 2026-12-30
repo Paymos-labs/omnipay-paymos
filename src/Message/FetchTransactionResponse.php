@@ -56,11 +56,29 @@ final class FetchTransactionResponse extends AbstractPaymosResponse
         }
 
         $request = $this->getRequest();
-        if (!method_exists($request, 'getTestMode')) {
+        if ($request instanceof AbstractPaymosRequest) {
+            try {
+                $expectedTestMode = $request->requireStrictTestMode();
+            } catch (\Throwable) {
+                return false;
+            }
+            if (!$request->hasConsistentCredentialEnvironment($expectedTestMode)) {
+                return false;
+            }
+        } elseif (method_exists($request, 'getTestMode')) {
+            $rawTestMode = $request->getTestMode();
+            if ($rawTestMode === null) {
+                $expectedTestMode = false;
+            } elseif (is_bool($rawTestMode)) {
+                $expectedTestMode = $rawTestMode;
+            } else {
+                return false;
+            }
+        } else {
             return false;
         }
 
-        if ($isTest !== (bool) $request->getTestMode()) {
+        if ($isTest !== $expectedTestMode) {
             return false;
         }
 

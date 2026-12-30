@@ -137,6 +137,16 @@ class Gateway extends AbstractGateway
         return $this->setParameter('projectId', $value);
     }
 
+    public function getTestMode()
+    {
+        return $this->getParameter('testMode');
+    }
+
+    public function setTestMode($value)
+    {
+        return $this->setParameter('testMode', $value);
+    }
+
     public function getBaseUrl(): string
     {
         return (string) $this->getParameter('baseUrl');
@@ -383,6 +393,8 @@ class Gateway extends AbstractGateway
             $safeBaseUrl = Redactor::redactAndTruncate($baseUrl, 128);
         }
 
+        $rawTestMode = $this->getTestMode();
+
         return [
             'name'                    => $this->getName(),
             'apiKey'                  => Redactor::maskKey($this->getApiKey()),
@@ -390,7 +402,7 @@ class Gateway extends AbstractGateway
             'webhookSecret'           => $this->getWebhookSecret() !== '' ? Redactor::REDACTED : '(not configured)',
             'previousWebhookSecret'   => $this->getPreviousWebhookSecret() !== '' ? Redactor::REDACTED : '(not configured)',
             'projectId'               => Redactor::redactAndTruncate($this->getProjectId(), 128),
-            'testMode'                => (bool) $this->getTestMode(),
+            'testMode'                => is_bool($rawTestMode) ? $rawTestMode : ($rawTestMode === null ? false : '(invalid)'),
             'baseUrl'                 => $safeBaseUrl,
             'allowLoopbackHttp'       => $this->getAllowLoopbackHttp(),
             'webhookToleranceSeconds' => $this->getWebhookToleranceSeconds(),

@@ -57,14 +57,12 @@ final class PurchaseRequest extends AbstractPaymosRequest
         return $this->setParameter('network', $value);
     }
 
-    public function getCustomerFeePercent(): string|int|float|null
+    public function getCustomerFeePercent(): mixed
     {
-        $val = $this->getParameter('customerFeePercent');
-
-        return is_string($val) || is_int($val) || is_float($val) ? $val : null;
+        return $this->getParameter('customerFeePercent');
     }
 
-    public function setCustomerFeePercent(string|int|float|null $value): self
+    public function setCustomerFeePercent(mixed $value): self
     {
         return $this->setParameter('customerFeePercent', $value);
     }
@@ -385,15 +383,21 @@ final class PurchaseRequest extends AbstractPaymosRequest
     }
 
     /**
-     * Strictly validate customer_fee_percent as an untrimmed-rejected canonical decimal in [0, 100]
-     * using exact string/integer math (rejecting IEEE-754 boundary rounding like 100.000000000000001).
+     * Strictly validate customer_fee_percent as an integer in [0, 100] and serialize as JSON integer.
+     *
+     * Rejects booleans, floats, decimals (e.g. '12.5', '100.00'), untrimmed strings,
+     * leading zeros (e.g. '05'), and out-of-range values.
      *
      * @throws InvalidRequestException
      */
-    private static function validateCustomerFeePercent(mixed $rawFeePercent): string
+    private static function validateCustomerFeePercent(mixed $rawFeePercent): int
     {
-        if (is_bool($rawFeePercent)) {
-            throw new InvalidRequestException('customer_fee_percent must be a canonical decimal between 0 and 100.');
+        if (is_int($rawFeePercent)) {
+            if ($rawFeePercent < 0 || $rawFeePercent > 100) {
+                throw new InvalidRequestException('customer_fee_percent must be an integer between 0 and 100.');
+            }
+
+            return $rawFeePercent;
         }
 
         if (is_string($rawFeePercent)) {
@@ -403,54 +407,14 @@ final class PurchaseRequest extends AbstractPaymosRequest
                 || Redactor::hasOuterWhitespace($rawFeePercent)
                 || Redactor::containsControlChar($rawFeePercent)
                 || Redactor::containsFormatChar($rawFeePercent)
+                || preg_match('/\A(?:0|[1-9][0-9]?|100)\z/', $rawFeePercent) !== 1
             ) {
-                throw new InvalidRequestException('customer_fee_percent must be a canonical decimal between 0 and 100.');
+                throw new InvalidRequestException('customer_fee_percent must be an integer between 0 and 100.');
             }
-            $feeStr = $rawFeePercent;
-        } elseif (is_int($rawFeePercent)) {
-            if ($rawFeePercent < 0 || $rawFeePercent > 100) {
-                throw new InvalidRequestException('customer_fee_percent must be a canonical decimal between 0 and 100.');
-            }
-            $feeStr = (string) $rawFeePercent;
-        } elseif (is_float($rawFeePercent)) {
-            if (!is_finite($rawFeePercent) || $rawFeePercent < 0.0 || $rawFeePercent > 100.0) {
-                throw new InvalidRequestException('customer_fee_percent must be a canonical decimal between 0 and 100.');
-            }
-            $feeStr = rtrim(rtrim(sprintf('%.12F', $rawFeePercent), '0'), '.');
-            if ($feeStr === '' || $feeStr === '-0') {
-                $feeStr = '0';
-            }
-        } else {
-            throw new InvalidRequestException('customer_fee_percent must be a canonical decimal between 0 and 100.');
+
+            return (int) $rawFeePercent;
         }
 
-        if (!Catalog::isValidNonNegativeDecimal($feeStr) || !self::isDecimalAtMostHundred($feeStr)) {
-            throw new InvalidRequestException('customer_fee_percent must be a canonical decimal between 0 and 100.');
-        }
-
-        return $feeStr;
-    }
-
-    private static function isDecimalAtMostHundred(string $decimal): bool
-    {
-        if (str_contains($decimal, '.')) {
-            [$intPart, $fracPart] = explode('.', $decimal, 2);
-        } else {
-            $intPart = $decimal;
-            $fracPart = '';
-        }
-
-        if (strlen($intPart) > 3) {
-            return false;
-        }
-        $intVal = (int) $intPart;
-        if ($intVal < 100) {
-            return true;
-        }
-        if ($intVal > 100) {
-            return false;
-        }
-
-        return trim($fracPart, '0') === '';
+        throw new InvalidRequestException('customer_fee_percent must be an integer between 0 and 100.');
     }
 }

@@ -158,6 +158,7 @@ final class AcceptNotificationRequest extends AbstractPaymosRequest
         }
 
         $toleranceSeconds = $this->requireStrictWebhookToleranceSeconds();
+        $expectedTestMode = $this->requireStrictTestMode();
 
         $rawBody = $this->getRawBody();
         if ($rawBody === null) {
@@ -201,7 +202,18 @@ final class AcceptNotificationRequest extends AbstractPaymosRequest
             );
         }
 
-        $expectedTestMode = (bool) $this->getTestMode();
+        if (!$this->hasConsistentCredentialEnvironment($expectedTestMode)) {
+            throw new WebhookException(
+                ProblemDetails::create(
+                    403,
+                    'environment_mismatch',
+                    'Configured gateway API credentials do not match the configured gateway testMode.',
+                    'Forbidden'
+                ),
+                'environment_mismatch'
+            );
+        }
+
         if ($rawIsTest !== $expectedTestMode) {
             throw new WebhookException(
                 ProblemDetails::create(

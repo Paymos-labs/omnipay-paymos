@@ -131,6 +131,74 @@ abstract class AbstractPaymosRequest extends AbstractRequest
         return $this->setParameter('timeoutSeconds', $value);
     }
 
+    public function getTestMode()
+    {
+        return $this->getParameter('testMode');
+    }
+
+    public function setTestMode($value)
+    {
+        return $this->setParameter('testMode', $value);
+    }
+
+    /**
+     * Strictly validate testMode as an explicit bool (defaults to false when null).
+     *
+     * Rejects non-boolean values such as 'false' or '0' that PHP would otherwise coerce
+     * to true (sandbox).
+     *
+     * @throws InvalidRequestException
+     */
+    public function requireStrictTestMode(): bool
+    {
+        $raw = $this->getParameter('testMode');
+        if ($raw === null) {
+            return false;
+        }
+        if (!is_bool($raw)) {
+            throw new InvalidRequestException('testMode must be a strict boolean.');
+        }
+
+        return $raw;
+    }
+
+    /**
+     * Verify that any configured apiKey/apiSecret environment prefixes match $expectedTestMode.
+     *
+     * Allows webhook-only configurations where both apiKey and apiSecret are empty, while
+     * failing closed when either credential is malformed or belongs to the opposite environment.
+     */
+    public function hasConsistentCredentialEnvironment(bool $expectedTestMode): bool
+    {
+        $expectedEnv = $expectedTestMode ? 'sandbox' : 'live';
+
+        $apiKey = $this->getApiKey();
+        if ($apiKey !== '') {
+            try {
+                $keyMeta = Redactor::classifyApiKey($apiKey);
+            } catch (InvalidArgumentException) {
+                return false;
+            }
+            if ($keyMeta['environment'] !== $expectedEnv) {
+                return false;
+            }
+        }
+
+        $apiSecret = $this->getApiSecret();
+        if ($apiSecret !== '') {
+            try {
+                $secretEnv = Redactor::validateApiSecret($apiSecret);
+            } catch (InvalidArgumentException) {
+                return false;
+            }
+            if ($secretEnv !== $expectedEnv) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * Strictly validate allowLoopbackHttp as an explicit bool (defaults to false when null).
      *
@@ -258,6 +326,7 @@ abstract class AbstractPaymosRequest extends AbstractRequest
         $explicitSecrets = $this->collectActiveSecrets();
 
         $allowLoopback = $this->requireStrictAllowLoopbackHttp();
+        $testMode = $this->requireStrictTestMode();
         $this->requireStrictTimeoutSeconds();
 
         try {
@@ -272,7 +341,7 @@ abstract class AbstractPaymosRequest extends AbstractRequest
                 $jsonBody,
                 $this->getBaseUrl(),
                 $allowLoopback,
-                (bool) $this->getTestMode()
+                $testMode
             );
             $canonicalQuery = Signer::canonicalizeQuery($query);
             $cleanPath = Signer::validateApiPath($path);

@@ -22,7 +22,7 @@ use InvalidArgumentException;
  */
 final class Catalog
 {
-    public const PACKAGE_VERSION = '1.0.2';
+    public const PACKAGE_VERSION = '1.0.3';
     public const USER_AGENT_PREFIX = 'paymos-omnipay/';
 
     /** Single canonical Merchant API v1 host shared by Production and Sandbox. */
